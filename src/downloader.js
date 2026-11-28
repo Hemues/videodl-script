@@ -1,6 +1,7 @@
 import got from 'got';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { EventEmitter } from 'node:events';
 import { spawn, execFileSync } from 'node:child_process';
@@ -91,6 +92,20 @@ function subtitleFailureText(e, url) {
     return 'YouTube refused the auto-translation (HTTP 429)';
   }
   return e?.message || String(e);
+}
+
+// A refused translation is remembered for a while (a file in the temp dir, shared by
+// every CLI process of the machine or container): asking again for each video of a
+// playlist keeps an address refused, and each try costs three requests.
+const TLANG_REFUSAL_FILE = path.join(os.tmpdir(), 'videodl-youtube-translation-refused');
+const TLANG_REFUSAL_TTL_MS = 3 * 60 * 60 * 1000;
+
+function translationRecentlyRefused() {
+  try { return Date.now() - fs.statSync(TLANG_REFUSAL_FILE).mtimeMs < TLANG_REFUSAL_TTL_MS; } catch { return false; }
+}
+
+function rememberTranslationRefused() {
+  try { fs.writeFileSync(TLANG_REFUSAL_FILE, new Date().toISOString() + '\n'); } catch { /* best effort */ }
 }
 
 export class VideoDownloader extends EventEmitter {
@@ -1136,6 +1151,14 @@ export class VideoDownloader extends EventEmitter {
     for (let i = 0; i < subtitles.length; i++) {
       const sub = subtitles[i];
       const subPath = basePath + `.f_sub_${sub.lang}.vtt`;
+      const isTranslation = /[?&]tlang=/.test(String(sub.url || ''));
+      if (isTranslation && translatorConfig() && translationRecentlyRefused()) {
+        console.log(`  Subtitle [${sub.lang}]: the site refused translations within the last 3 hours - not asking again, translating locally`);
+        const refused = new Error('the site refused translations within the last 3 hours');
+        refused.response = { statusCode: 429 };
+        failed.push({ sub, subPath, error: refused });
+        continue;
+      }
       try {
         if (i > 0) await this._subtitlePacingDelay();
         await this._downloadSubtitle(sub.url, subPath, { cookies });
@@ -1145,6 +1168,7 @@ export class VideoDownloader extends EventEmitter {
       } catch (e) {
         console.log(`  ⚠ Subtitle [${sub.lang}] failed: ${e.message}`);
         try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
+        if (isTranslation && e?.response?.statusCode === 429) rememberTranslationRefused();
         failed.push({ sub, subPath, error: e });
       }
     }
@@ -1197,6 +1221,7 @@ export class VideoDownloader extends EventEmitter {
       });
       fs.writeFileSync(f.subPath, out.vtt, 'utf-8');
       console.log(`  Subtitle [${target}]: ${out.cues} lines translated locally` +
+        (out.rebuiltSentences ? ' (whole sentences rebuilt from the auto-generated track)' : '') +
         (out.untranslated ? `, ${out.untranslated} left in [${source.lang}]` : ''));
       if (out.untranslated) {
         this.emit('subtitle-note', { lang: target, message: `${out.untranslated} of ${out.cues} lines stayed in ${languageName(source.lang)} (local translation)` });

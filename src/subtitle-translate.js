@@ -121,6 +121,10 @@ async function askModel(cfg, from, to, lines, fetchImpl) {
  * @returns {Promise<{vtt: string, cues: number, untranslated: number}>}
  */
 export async function translateVtt(vtt, { from, to, config, onProgress = () => {}, fetchImpl = fetch }) {
+  // An auto-generated (rolling) track is turned into whole sentences first:
+  // translating its half lines one by one gives wrong words.
+  const sentences = unrollAutoCaptions(vtt);
+  if (sentences) vtt = sentences;
   const { blocks, cues } = parseVtt(vtt);
   if (cues.length === 0) throw new Error('the source subtitle has no text cues');
   const result = new Array(cues.length).fill(null);
@@ -152,5 +156,74 @@ export async function translateVtt(vtt, { from, to, config, onProgress = () => {
   if (/^WEBVTT/.test(blocks[0])) {
     blocks[0] = blocks[0].split('\n').map(l => (/^Language:/i.test(l) ? `Language: ${to}` : l)).join('\n');
   }
-  return { vtt: blocks.join('\n\n') + '\n', cues: cues.length, untranslated };
+  return { vtt: blocks.join('\n\n') + '\n', cues: cues.length, untranslated, rebuiltSentences: !!sentences };
+}
+
+const TIMING_RE = /((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})/;
+
+function seconds(stamp) {
+  const p = stamp.replace(',', '.').split(':').map(Number);
+  return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+}
+
+function stamp(sec) {
+  const ms = Math.round(sec * 1000);
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
+}
+
+/**
+ * YouTube's auto-generated captions are "rolling": every line appears twice
+ * (once as it is spoken, once as the upper line while the next one is spoken),
+ * with a 10 ms cue between them, and lines break in the middle of sentences.
+ * Rebuild plain cues that hold whole sentences. Returns a new WebVTT text, or
+ * null when the track is not a rolling one.
+ */
+export function unrollAutoCaptions(vtt) {
+  // Line by line, not block by block: these tracks put an empty (or one-space) line
+  // between the timing and the text, so a blank line does not end a cue here.
+  const raw = [];
+  let cur = null;
+  for (const line of String(vtt).replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')) {
+    const m = line.includes('-->') ? line.match(TIMING_RE) : null;
+    if (m) { cur = { start: seconds(m[1]), end: seconds(m[2]), text: [] }; raw.push(cur); continue; }
+    if (!cur) continue;                                   // header lines before the first cue
+    const text = line.replace(/<[^>]+>/g, '').trim();
+    if (text && !/^(NOTE\b|STYLE\b|REGION\b)/.test(text)) cur.text.push(text);
+  }
+  if (raw.length < 6) return null;
+  const flashes = raw.filter(c => c.end - c.start <= 0.05).length;
+  if (flashes / raw.length < 0.3) return null;
+
+  // The new words of a rolling cue are its LAST line; the 10 ms cues only repeat.
+  const pieces = [];
+  for (const c of raw) {
+    if (c.end - c.start <= 0.05 || c.text.length === 0) continue;
+    const text = c.text[c.text.length - 1].replace(/\s*>>\s*/g, ' – ').trim();
+    if (!text || (pieces.length && pieces[pieces.length - 1].text === text)) continue;
+    pieces.push({ start: c.start, end: c.end, text });
+  }
+  if (pieces.length === 0) return null;
+
+  const out = ['WEBVTT'];
+  let group = [];
+  const flush = (nextStart) => {
+    if (!group.length) return;
+    const last = group[group.length - 1];
+    let end = Math.min(last.end, last.start + 7);       // a line stays up until the next one: cap it
+    if (nextStart !== undefined) end = Math.min(end, nextStart);
+    if (end <= group[0].start) end = group[0].start + 1;
+    out.push(`${stamp(group[0].start)} --> ${stamp(end)}\n${group.map(g => g.text).join(' ')}`);
+    group = [];
+  };
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (group.length && p.start - group[group.length - 1].end > 1.5) flush(p.start);
+    group.push(p);
+    const joined = group.map(g => g.text).join(' ');
+    const next = pieces[i + 1];
+    if (/[.?!…]["')\]]?$/.test(p.text) || joined.length >= 110 || group.length >= 4) flush(next ? next.start : undefined);
+  }
+  flush();
+  return out.join('\n\n') + '\n';
 }

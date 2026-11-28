@@ -2,7 +2,7 @@
 // Run: node --test tests/unit/subtitle-translate.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { translateVtt, parseVtt, parseNumbered, wrapCue, translatorConfig, languageName } from '../../src/subtitle-translate.js';
+import { translateVtt, parseVtt, parseNumbered, wrapCue, translatorConfig, languageName, unrollAutoCaptions } from '../../src/subtitle-translate.js';
 
 const VTT = `WEBVTT
 Kind: captions
@@ -86,4 +86,67 @@ test('helpers', () => {
   assert.deepEqual(translatorConfig({ VIDEODL_TRANSLATE_URL: 'http://x/', VIDEODL_TRANSLATE_MODEL: 'm' }), { url: 'http://x', model: 'm' });
   assert.equal(languageName('hu'), 'Hungarian');
   assert.equal(languageName('zh-CN'), 'Chinese');
+});
+
+// YouTube auto-generated ("rolling") track: each line twice, 10 ms cues between, sentences cut mid-way.
+const ROLLING = `WEBVTT
+Kind: captions
+Language: en
+
+00:00:10.880 --> 00:00:12.709 align:start position:0%
+
+Mom,<00:00:11.120><c> what's</c><00:00:11.400><c> happening?</c>
+
+00:00:12.709 --> 00:00:12.719 align:start position:0%
+Mom, what's happening?
+
+
+00:00:12.719 --> 00:00:45.590 align:start position:0%
+Mom, what's happening?
+>> Keep<00:00:13.000><c> running.</c><c> Don't</c><c> look</c><c> back.</c>
+
+00:00:45.590 --> 00:00:45.600 align:start position:0%
+>> Keep running. Don't look back.
+
+
+00:00:45.600 --> 00:00:47.110 align:start position:0%
+
+Why<c> the</c><c> hell</c><c> are</c><c> we</c><c> shooting</c><c> down</c><c> our</c>
+
+00:00:47.110 --> 00:00:47.120 align:start position:0%
+Why the hell are we shooting down our
+
+
+00:00:47.120 --> 00:00:52.229 align:start position:0%
+Why the hell are we shooting down our
+own<c> ships?</c><c> >></c><c> Stop</c><c> it,</c>
+
+00:00:52.229 --> 00:00:52.239 align:start position:0%
+own ships? Stop it,
+
+
+00:00:52.239 --> 00:00:54.000 align:start position:0%
+own ships? >> Stop it,
+now.
+`;
+
+test('a rolling auto-generated track becomes whole sentences', () => {
+  const out = unrollAutoCaptions(ROLLING);
+  const cues = parseVtt(out).cues.map(c => c.text);
+  assert.deepEqual(cues, [
+    "Mom, what's happening?",
+    "– Keep running. Don't look back.",
+    'Why the hell are we shooting down our own ships? – Stop it, now.',
+  ]);
+  assert.ok(out.includes('00:00:10.880 --> 00:00:12.709'));    // its own end, never past the next line
+  assert.ok(out.includes('00:00:12.719 --> 00:00:19.719'));    // a 33 s hold is capped at 7 s
+  assert.ok(out.includes('00:00:45.600 --> 00:00:54.000'));
+  assert.equal(unrollAutoCaptions(VTT), null);                   // a normal track is left alone
+});
+
+test('translateVtt translates the rebuilt sentences of a rolling track', async () => {
+  const r = await translateVtt(ROLLING, { from: 'en', to: 'hu', config: cfg, fetchImpl: fakeModel() });
+  assert.equal(r.rebuiltSentences, true);
+  assert.equal(r.cues, 3);
+  assert.equal(r.vtt.split('HU:Why the hell')[1].split('\n\n')[0].replace('\n', ' ').trimEnd(), ' are we shooting down our own ships? – Stop it, now.');
 });

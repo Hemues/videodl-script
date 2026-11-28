@@ -2,6 +2,24 @@
 
 All notable changes to videodl-cli will be documented in this file.
 
+## [2.0.150] - 2026-11-28
+
+### Changed
+- **Auto-generated tracks are translated as whole sentences.** YouTube's auto-generated captions are
+  "rolling": every line appears twice with a 10 ms cue between, and lines break mid-sentence, so a
+  line-by-line translation translated fragments (458 cues, wrong words). `unrollAutoCaptions()`
+  rebuilds sentence cues first (new words = the last line of a cue, joined until sentence
+  punctuation, 110 characters or 4 pieces; a line held on screen is capped at 7 s; `>>` becomes a
+  dash). Measured on `brgAh-6YHdY` (16 min, English auto-generated): 164 sentence cues, 0 untranslated.
+  Short context-free lines can still be mistranslated by the model ("Keep running").
+- **A refused site translation is remembered for 3 hours** (a marker file in the temp dir, shared by
+  every CLI process): with a local translator configured the CLI does not ask YouTube again for each
+  video, it translates locally at once. Repeated requests are what keeps an address refused
+  (yt-dlp issue 13831: only auto-translated tracks are affected; it can clear after minutes of quiet).
+
+### Tests
+- `tests/unit/subtitle-translate.test.mjs`: 7 passed (rolling-track rebuild added).
+
 ## [2.0.149] - 2026-11-28
 
 ### Added

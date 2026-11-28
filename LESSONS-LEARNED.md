@@ -1076,3 +1076,14 @@ fix the tool that sends malformed login requests: the test can end the session. 
 client in a real browser gets the same refusal, stop changing the request and build the path that
 does not need the endpoint. (4) An agent's attempt to repeat the request through another host's
 address was refused by the permission system; do not route around an address-level refusal.
+
+### #40 addendum (2026-11-28 evening, CLI 2.0.150)
+
+- The owner then reported that auto-translate had stopped working in his own Edge and Firefox on the
+  same line, with a second Google account too, while it had worked earlier that day: the refusal is
+  per ADDRESS. The day's traffic (a 30-video playlist with seven tries per video on 2.0.147, plus the
+  probes of this session) is the likely trigger. yt-dlp issues 13770 / 13831 describe the same since
+  2025: only auto-translated tracks get 429, sleeping does not help, it can clear after a quiet period.
+  A probe that asks 16 more translations to "check a second video" feeds the block: probe ONE.
+- An auto-generated track must be un-rolled before translation (2.0.150), and a test fixture written
+  with one-space lines lost them on the way to disk: the parser reads line by line now.
