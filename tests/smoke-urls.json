@@ -22,7 +22,10 @@
       "url": "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
       "extractor": "YouTube",
       "minFormats": 4,
-      "note": "Big Buck Bunny (Blender, CC). Exercises InnerTube client rotation."
+      "probe": true,
+      "minProbeBytes": 3000000,
+      "timeout": 900,
+      "note": "Big Buck Bunny (Blender, CC). Exercises InnerTube client rotation. The real download with a 3 MB floor (since 2.0.147) catches a client whose URLs serve only the first ~2 MB (ANDROID_VR since 2026-08, LESSONS #37) - extraction alone passed while every real download failed."
     },
     {
       "name": "ytdlp-fallback",

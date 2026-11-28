@@ -2,6 +2,35 @@
 
 All notable changes to videodl-cli will be documented in this file.
 
+## [2.0.147] - 2026-11-28
+
+### Fixed (CLI 2.0.147, 2026-11-28)
+- **YouTube downloads work again.** Every YouTube download failed after the first chunk with
+  `Request failed with status code 403`: the primary InnerTube client ANDROID_VR now needs a gvs
+  PO token (yt-dlp's client table: "Since 2026.08.17, ALL formats ... are 403'd with version
+  1.65.10"). Measured on 2026-11-28: its media URLs serve the first ~2 MB (a 1 MB range 206, a
+  5 MB range 403, any 512 KB range past 50 MB 403), so the 1 KB extraction probe passed and the
+  download failed. VISIONOS (yt-dlp's default JS-less client since 2026.08, client id 101, no
+  JS player, no PO token) is now the primary client; ANDROID_VR moved to the last-resort group.
+  The extraction probe also reads 64 KB from the middle of the stream, so a client that serves
+  only the beginning is skipped instead of failing the download. Verified: the reported video
+  (43:42, 818p AV1 + 12 audio languages) downloads in full, 65,554 frames at 25 fps = 2,622 s.
+  `LESSONS-LEARNED.md #37`.
+- **YouTube playlists list their videos again.** Playlist pages now put each item into a
+  `lockupViewModel` directly under `itemSectionRenderer.contents` and the title into
+  `header.pageHeaderRenderer.pageTitle`; the extractor knew neither and failed with "No videos
+  found". The playlist error was then swallowed by an empty `catch`, so a `watch?v=...&list=...`
+  URL silently downloaded only its one video and a bare `playlist?list=...` URL failed with
+  "Could not extract video ID". Both layouts are read now (also on channel pages); a playlist
+  failure on a watch URL prints a WARNING before the single-video fallback, and a bare playlist
+  URL raises the real error. Verified: the reported playlist lists 30 videos, a channel page 30.
+  `LESSONS-LEARNED.md #38`.
+
+### Tests
+- Smoke case `youtube-extract` now also downloads (`-f worst`, floor 3 MB, timeout 900 s). It is
+  RED on 2.0.146 and GREEN on 2.0.147. `tests/smoke.py --source`: **11 passed, 0 failed**;
+  `tests/rate-limit/run.sh`: GREEN.
+
 ## [2.0.146] - 2026-11-08
 
 ### Fixed (CLI 2.0.146, 2026-11-08)

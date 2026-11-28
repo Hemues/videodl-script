@@ -50,39 +50,39 @@ const DOWNLOAD_HEADERS = {
 // Default InnerTube API key (used when no per-client key is specified)
 const INNERTUBE_API_KEY = 'AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w';
 
-// InnerTube client configurations — aligned with yt-dlp's client table (synced 2026-07-19).
+// InnerTube client configurations — aligned with yt-dlp's client table (synced 2026-11-28
+// from yt-dlp 2026.08.19: VISIONOS added as the primary client, ANDROID_VR moved last).
 //
 // Ordered by reliability for UNAUTHENTICATED downloads:
 //   1) clients whose googlevideo media URLs need NO gvs PO token
-//      (ANDROID_VR, TV, WEB_EMBEDDED) — tried first,
+//      (VISIONOS, TV, WEB_EMBEDDED) — tried first,
 //   2) authenticated (cookies) client (WEB_CREATOR),
-//   3) clients whose media URLs now REQUIRE a gvs PO token (IOS, WEB, MWEB) —
-//      last resort: without a minted token their CDN fetch returns HTTP 403.
+//   3) clients whose media URLs now REQUIRE a gvs PO token (IOS, WEB, MWEB,
+//      ANDROID_VR) — last resort: without a minted token their CDN fetch
+//      returns HTTP 403 (ANDROID_VR: after the first ~2 MB, LESSONS #37).
 //
 // NOTE (Phase 2 / future): gvs PO-token *minting* is not implemented. yt-dlp
 // offloads it to an external provider (bgutil / bgutils-js + jsdom). Until we
 // vendor that, the token-required clients below only succeed opportunistically
-// (e.g. cached/experiment-exempt sessions); ANDROID_VR is the primary path.
+// (e.g. cached/experiment-exempt sessions); VISIONOS is the primary path.
 //
 // Removed vs. older revisions: TV_EMBEDDED (TVHTML5_SIMPLY_EMBEDDED_PLAYER) and
 // MEDIA_CONNECT no longer exist in yt-dlp's client table.
 const INNERTUBE_CLIENTS = [
   // --- No gvs PO token required: direct URLs, JS-player not needed ---
-  // PRIMARY. ANDROID_VR must stay pinned <= 1.65.x: newer client versions
-  // return SABR-only responses (serverAbrStreamingUrl, no plain `url`) which
-  // we cannot download, so they get skipped and we lose the best path.
+  // PRIMARY since 2.0.147. yt-dlp's default JS-less client (`visionos`,
+  // INNERTUBE_CONTEXT_CLIENT_NAME 101, REQUIRE_JS_PLAYER False).
   {
-    name: 'ANDROID_VR',
-    clientNameId: 28,
+    name: 'VISIONOS',
+    clientNameId: 101,
     client: {
-      clientName: 'ANDROID_VR',
-      clientVersion: '1.65.10',
-      deviceMake: 'Oculus',
-      deviceModel: 'Quest 3',
-      androidSdkVersion: 32,
-      userAgent: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      osName: 'Android',
-      osVersion: '12L',
+      clientName: 'VISIONOS',
+      clientVersion: '1.02',
+      deviceMake: 'Apple',
+      deviceModel: 'RealityDevice17,1',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+      osName: 'visionOS',
+      osVersion: '26.5.23O471',
       hl: 'en',
     },
     requiresJs: false,
@@ -169,6 +169,28 @@ const INNERTUBE_CLIENTS = [
     },
     requiresJs: true,
     useSts: true,
+  },
+  // ANDROID_VR was the primary client until 2.0.146. yt-dlp's table: "Since
+  // 2026.08.17, ALL formats ... are 403'd with version 1.65.10" (gvs PO token
+  // required). Measured 2026-11-28: its URLs serve the first ~2 MB (so a 1 KB
+  // probe passes) and refuse every request beyond it. Kept as the last resort;
+  // the deep probe in _probeFormatUrl rejects it when the CDN enforces this.
+  // Must stay pinned <= 1.65.x (newer versions return SABR-only responses).
+  {
+    name: 'ANDROID_VR',
+    clientNameId: 28,
+    client: {
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.65.10',
+      deviceMake: 'Oculus',
+      deviceModel: 'Quest 3',
+      androidSdkVersion: 32,
+      userAgent: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      osName: 'Android',
+      osVersion: '12L',
+      hl: 'en',
+    },
+    requiresJs: false,
   },
 ];
 
@@ -540,6 +562,27 @@ export class YouTubeExtractor extends BaseExtractor {
         }
       }
 
+      // Deep probe: a client whose URLs need a gvs PO token can still serve the
+      // first ~2 MB (ANDROID_VR since 2026-08, LESSONS #37), so the 1 KB probe
+      // above passes and the real download 403s after the first chunk. Read a
+      // small range from the middle of the stream as well.
+      let total = 0;
+      const crAll = resp.headers['content-range'];
+      if (crAll) { const m = crAll.match(/\/(\d+)/); if (m) total = parseInt(m[1]); }
+      if (total > 8 * 1048576) {
+        const off = Math.floor(total / 2);
+        const deep = await got(url, {
+          headers: { ...probeHeaders, 'Range': `bytes=${off}-${off + 65535}` },
+          timeout: { request: 10000 },
+          responseType: 'buffer',
+          throwHttpErrors: false,
+        });
+        if ((deep.statusCode !== 200 && deep.statusCode !== 206) || deep.body.length === 0) {
+          console.log(`[${this.name}] Probe: start of the stream OK but HTTP ${deep.statusCode} at ${(off / 1048576).toFixed(0)} MB — the CDN serves only the beginning (PO token required)`);
+          return false;
+        }
+      }
+
       return true;
     } catch (e) {
       console.log(`[${this.name}] Probe error: ${e.message}`);
@@ -785,7 +828,7 @@ export class YouTubeExtractor extends BaseExtractor {
 
   /**
    * Fetch captions from the WEB InnerTube client.
-   * ANDROID_VR (our primary format client) never returns captions,
+   * VISIONOS / ANDROID_VR (the JS-less format clients) return no captions,
    * so we make a separate WEB API call just for subtitle metadata.
    * The URLs returned by the WEB client actually work for downloading
    * (unlike the ones embedded in ytInitialPlayerResponse on the page).
@@ -876,6 +919,31 @@ export class YouTubeExtractor extends BaseExtractor {
     if (playlistHeader) {
       playlistTitle = playlistHeader.title?.simpleText || null;
     }
+    // Newer layout (seen 2026-11-28): header.pageHeaderRenderer.pageTitle
+    if (!playlistTitle) {
+      const pt = initialData?.header?.pageHeaderRenderer?.pageTitle;
+      if (typeof pt === 'string' && pt) playlistTitle = pt;
+    }
+
+    // Newer layout (seen 2026-11-28): every item is a lockupViewModel placed
+    // directly in itemSectionRenderer.contents (or in a richItemRenderer on
+    // channel pages); the older playlistVideoRenderer path found nothing and
+    // the playlist failed with "No videos found" (LESSONS #38).
+    const pushLockup = (l) => {
+      if (!l || l.contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO' || !l.contentId) return;
+      const t = l.metadata?.lockupMetadataViewModel?.title;
+      const badge = JSON.stringify(l.contentImage?.thumbnailViewModel?.overlays || [])
+        .match(/"text":"(\d+(?::\d{2}){1,2})"/);
+      videoItems.push({
+        _type: 'video',
+        id: l.contentId,
+        title: (typeof t === 'string' ? t : t?.content) || `Video ${l.contentId}`,
+        url: `https://www.youtube.com/watch?v=${l.contentId}`,
+        webpage_url: `https://www.youtube.com/watch?v=${l.contentId}`,
+        duration: badge ? this._parseDuration(badge[1]) : undefined,
+        extractor: this.name,
+      });
+    };
 
     const tabContents = initialData?.contents?.twoColumnBrowseResultsRenderer?.tabs;
     if (tabContents) {
@@ -890,6 +958,7 @@ export class YouTubeExtractor extends BaseExtractor {
             const items = section?.itemSectionRenderer?.contents;
             if (!items) continue;
             for (const item of items) {
+              if (item?.lockupViewModel) pushLockup(item.lockupViewModel);
               const plRenderer = item?.playlistVideoListRenderer;
               if (plRenderer?.contents) {
                 for (const vid of plRenderer.contents) {
@@ -931,6 +1000,7 @@ export class YouTubeExtractor extends BaseExtractor {
               const richGrid = item?.richGridRenderer;
               if (richGrid?.contents) {
                 for (const ri of richGrid.contents) {
+                  if (ri?.richItemRenderer?.content?.lockupViewModel) pushLockup(ri.richItemRenderer.content.lockupViewModel);
                   const r = ri?.richItemRenderer?.content?.videoRenderer;
                   if (r?.videoId) {
                     videoItems.push({
@@ -953,6 +1023,7 @@ export class YouTubeExtractor extends BaseExtractor {
         const richGrid = tabRenderer.content?.richGridRenderer;
         if (richGrid?.contents) {
           for (const ri of richGrid.contents) {
+            if (ri?.richItemRenderer?.content?.lockupViewModel) pushLockup(ri.richItemRenderer.content.lockupViewModel);
             const r = ri?.richItemRenderer?.content?.videoRenderer;
             if (r?.videoId) {
               videoItems.push({
@@ -1099,7 +1170,13 @@ export class YouTubeExtractor extends BaseExtractor {
           const playlistUrl = `https://www.youtube.com/playlist?list=${listId}`;
           return await this._extractPlaylist(playlistUrl, options);
         }
-      } catch {}
+      } catch (e) {
+        // Never silent (fleet rule): a watch?v=…&list=… URL falls back to its
+        // one video WITH a warning; a bare playlist URL has nothing to fall
+        // back to, so its real error is raised instead of "no video ID".
+        if (!this._extractVideoId(url)) throw e;
+        console.warn(`[${this.name}] WARNING: playlist extraction failed (${e.message}) — downloading only the video in the URL`);
+      }
     }
 
     // Handle channel URLs → return channel video entries
@@ -1719,7 +1796,7 @@ export class YouTubeExtractor extends BaseExtractor {
     const audioOnly = formats.filter(f => !f.hasVideo && f.hasAudio);
     console.log(`[${this.name}] ${combined.length} combined, ${videoOnly.length} video-only, ${audioOnly.length} audio-only`);
 
-    // 9. Fetch captions via WEB client (ANDROID_VR never returns captions)
+    // 9. Fetch captions via WEB client (the JS-less format clients return no captions)
     let subtitles = null;
     let translationLanguages = null;
     try {

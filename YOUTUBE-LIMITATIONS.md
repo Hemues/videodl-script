@@ -10,20 +10,24 @@ metadata or 360p. It:
   `INNERTUBE_CLIENTS`), preferring clients whose media URLs need **no PO token**
 - Solves the **`n` throttling** and **`signatureCipher`** challenges via the EJS
   solver (`vendor/yt.solver.core.js`, meriyah + astring)
-- Probes each candidate CDN URL (small Range request) before committing, and
+- Probes each candidate CDN URL (a small Range request at the start AND one in the
+  middle of the stream, since 2.0.147) before committing, and
   downloads DASH video+audio (+subtitles) then muxes with ffmpeg
 
-Primary client is **`ANDROID_VR` (pinned `1.65.10`)**: it returns direct
-DASH/HTTPS URLs, needs **no PO token and no player-JS**, and yields the full
-quality ladder up to **2160p**. `TV` and `WEB_EMBEDDED` are no-token fallbacks.
+Primary client is **`VISIONOS`** (since 2.0.147, yt-dlp's default JS-less
+client): it returns direct DASH/HTTPS URLs and needs **no PO token and no
+player-JS**. `TV` and `WEB_EMBEDDED` are no-token fallbacks. `ANDROID_VR`
+(pinned `1.65.10`, primary until 2.0.146) now needs a gvs PO token: its URLs
+serve the first ~2 MB and then 403 (`LESSONS-LEARNED.md #37`), so it is the
+last resort.
 
 ## Real limitations (2026)
 
 ### 1. Age-restricted / token-gated videos ⚠️
 Some videos are only served by clients whose `*.googlevideo.com` media URLs
-**require a `gvs` PO token** (`IOS`, `WEB`, `MWEB`, …). Without a token the CDN
-returns **HTTP 403**. `videodl-cli` demotes those clients to last resort and
-relies on `ANDROID_VR`/`TV`, which cover the vast majority of videos.
+**require a `gvs` PO token** (`IOS`, `WEB`, `MWEB`, `ANDROID_VR`, …). Without a
+token the CDN returns **HTTP 403**. `videodl-cli` demotes those clients to last
+resort and relies on `VISIONOS`/`TV`, which cover the vast majority of videos.
 
 **gvs PO-token minting is currently DEFERRED.** A working minter (BotGuard via
 `bgutils-js` + `jsdom`) is proven under real Node.js and kept at

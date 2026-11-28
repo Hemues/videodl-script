@@ -960,3 +960,50 @@ an ADTS header. An ADTS-AAC HLS stream gives a byte-identical file to before.
 
 **Key lesson.** A flag copied from old ffmpeg advice ("add -bsf:a aac_adtstoasc for HLS to MP4") can
 outlive its reason and break the cases nobody tested. Read the muxer before adding a filter by hand.
+
+## #37 — ANDROID_VR URLs serve only the first ~2 MB; the 1 KB probe could not see it
+
+[OK] Verified 2026-11-28 (CLI 2.0.147; smoke `youtube-extract` with a download probe RED on 2.0.146,
+GREEN on 2.0.147).
+
+**Symptom.** A YouTube download printed `Server rejected initial request (403) -> downloading 37.0 MB
+in 4 bounded-Range chunk(s)` and then failed with `Request failed with status code 403`. Extraction
+looked healthy: `ANDROID_VR: URL probe OK`, 23 formats.
+
+**Cause.** YouTube now requires a gvs PO token for ANDROID_VR 1.65.10 (yt-dlp's client table:
+"Since 2026.08.17, ALL formats (including live HLS and itag 18) are 403'd with version 1.65.10").
+Without the token the CDN still serves the beginning of a stream: measured, a 1 MB range 206, 5 MB
+403, 512 KB at 1-2 MB 206, every 512 KB range past 10 MB 403. The probe asked for `bytes=0-1023`, so
+it passed, and the downloader's open-ended first request, its bounded-Range chunks and yt-dlp's own
+`&range=` POST form all got 403. yt-dlp 2026.08.19 had already moved to the VISIONOS client and
+downloaded the same video.
+
+**Fix.** VISIONOS (client id 101, version 1.02, `REQUIRE_JS_PLAYER: False`, values from yt-dlp's
+`_base.py`) is the primary client; ANDROID_VR is the last resort. `_probeFormatUrl` also reads 64 KB
+from the middle of any stream over 8 MB and rejects the client on a refusal.
+
+**Key lesson.** A probe that reads the first bytes only proves the first bytes. Probe where the
+failure happens (deep in the file), and keep one smoke case that really downloads past the size at
+which a CDN can cut off. When YouTube breaks, read yt-dlp's client table comments first: they name
+the date and the client.
+
+## #38 — YouTube playlist pages moved to lockupViewModel; an empty catch hid it
+
+[OK] Verified 2026-11-28 (CLI 2.0.147; the reported playlist lists 30 entries, a channel page 30).
+
+**Symptom.** `watch?v=...&list=...` printed `Handling as playlist/channel URL` and then downloaded only
+the one video; `playlist?list=...` failed with `Could not extract video ID from URL`.
+
+**Cause.** The playlist page items are now `lockupViewModel` objects (`contentType`
+`LOCKUP_CONTENT_TYPE_VIDEO`, id in `contentId`, title in `metadata.lockupMetadataViewModel.title.content`,
+duration in a thumbnail badge) directly under `itemSectionRenderer.contents`, and the title is in
+`header.pageHeaderRenderer.pageTitle`. The parser looked only for `playlistVideoListRenderer`, found
+nothing and threw "No videos found". The caller wrapped it in `try { ... } catch {}`, so the error was
+never shown.
+
+**Fix.** Both layouts are parsed (also inside `richItemRenderer` on channel pages). A playlist failure
+on a watch URL prints a WARNING before the single-video fallback; a bare playlist URL raises the real
+error.
+
+**Key lesson.** A fallback is never silent (fleet rule): an empty `catch` turned a broken feature into
+a quietly smaller result for months of use.

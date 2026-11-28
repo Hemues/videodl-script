@@ -40,7 +40,7 @@ This is the standalone `videodl` Node.js CLI project. It implements native extra
 - `git -c core.fileMode=false status --short` on the build host → `?? tests/__pycache__/` and nothing else on 2026-10-31. The tracked symlink `.compile.unix.sh` is in HEAD (LESSONS #23).
 - `git log --date=short --reverse --format='%ad %h %s'` → 91 commits, 2026-02-25 to 2026-10-31 (verified 2026-10-31; 90 commits up to `7ff739d` before the audit commit).
 - `git tag --sort=creatordate --format='%(creatordate:short) %(refname:short)' | tail -4` → `v2.0.134`, `v2.0.136`, `v2.0.137`, `v2.0.139` (verified 2026-10-31).
-- `python3 tests/smoke.py --source` → runs the cases through `node src/cli.js`; needs network (GREEN 2026-11-08 with 2.0.146: 11 passed, 0 failed, nothing optional failing).
+- `python3 tests/smoke.py --source` → runs the cases through `node src/cli.js`; needs network (GREEN 2026-11-28 with 2.0.147: 11 passed, 0 failed; the YouTube case now downloads).
 - `bash tests/rate-limit/run.sh` → six rate-limit cases against a loopback server, no network (GREEN 6/6 on 2026-11-08); `VIDEODL_CMD=dist/videodl-ffmpeg-linux` runs it on a binary.
 - `bash compile.sh --bundle-only` → CJS bundle only (not verified in the 2026-10-31 pass).
 - `bash update-from-upstream.sh status` → on the build host only, needs the private env file (not verified in the 2026-10-31 pass).
@@ -106,6 +106,11 @@ This is the standalone `videodl` Node.js CLI project. It implements native extra
 - **Vimeo (2.0.146):** the player page is behind Cloudflare Turnstile; `vimeo.js` tries a plain
   request and falls back to `fetchRenderedPage()` (`window.playerConfig`). Media URLs are not gated.
   yt-dlp is no fallback here (login or cached tokens only). `LESSONS-LEARNED.md #35`.
+- **YouTube clients (2.0.147):** VISIONOS is the primary client; ANDROID_VR 1.65.10 needs a gvs PO token
+  since 2026-08 and its URLs serve only the first ~2 MB, so a 1 KB probe passed while every download got 403.
+  `_probeFormatUrl` reads 64 KB mid-stream too, and the `youtube-extract` smoke case DOWNLOADS (3 MB floor).
+  When YouTube breaks, read the comments in yt-dlp's `extractor/youtube/_base.py` client table first.
+  Playlist pages use `lockupViewModel` items + `pageHeaderRenderer`. `LESSONS-LEARNED.md #37`, `#38`.
 - **Never force `-bsf:a aac_adtstoasc`** (removed in 2.0.146): the MP4 / Matroska muxers add it
   for ADTS AAC themselves, and forced on AC-3 / E-AC-3 / MP3 / Opus it fails the download.
   Smoke case `hls-non-aac-audio` guards it. `LESSONS-LEARNED.md #36`.
