@@ -210,10 +210,11 @@ async function realUserAgent(browser, timeoutMs) {
  * @param {string} [opts.evaluate]  JS expression evaluated after ready; its JSON value is returned as `value`
  * @param {number} [opts.timeout]   overall timeout in ms (default 60000)
  * @param {Function} [opts.log]     progress logger
+ * @param {Array}  [opts.cookies]   cookies (objects of src/cookies.js) to set in the browser before the page loads
  * @returns {Promise<{html: string, title: string, url: string, value: any, userAgent: string, cookies: Array}>}
  */
 export async function fetchRenderedPage(url, opts = {}) {
-  const { waitFor, evaluate, timeout = 60_000, log = () => {} } = opts;
+  const { waitFor, evaluate, timeout = 60_000, log = () => {}, cookies: presetCookies = null } = opts;
   const browser = findBrowser();
   if (!browser) {
     throw new Error(
@@ -240,6 +241,23 @@ export async function fetchRenderedPage(url, opts = {}) {
     await cdp.open();
     await cdp.send('Page.enable');
     await cdp.send('Network.enable');
+
+    if (Array.isArray(presetCookies) && presetCookies.length > 0) {
+      const now = Date.now() / 1000;
+      const list = presetCookies
+        .filter(c => c && c.name && c.domain && !(c.expiry > 0 && c.expiry < now))
+        .map(c => ({
+          name: c.name, value: String(c.value ?? ''), domain: c.domain, path: c.path || '/',
+          secure: !!c.secure || /^__(Secure|Host)-/.test(c.name),
+          ...(c.expiry > 0 ? { expires: c.expiry } : {}),
+        }));
+      // One by one: a single malformed cookie must not drop the rest.
+      let set = 0;
+      for (const c of list) {
+        try { const r = await cdp.send('Network.setCookie', c); if (r?.success !== false) set++; } catch { /* skip it */ }
+      }
+      log(`Set ${set} of ${list.length} cookie(s) in the browser`);
+    }
 
     log('Loading page in the browser (bot check)...');
     await cdp.send('Page.navigate', { url });

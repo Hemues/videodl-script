@@ -293,12 +293,39 @@ export class YouTubeExtractor extends BaseExtractor {
                           this._cookies.find(c => c.name === 'SAPISID');
     if (!sapisidCookie || !sapisidCookie.value) return null;
 
-    const timeNow = Math.round(Date.now() / 1000);
-    const hash = createHash('sha1')
-      .update(`${timeNow} ${sapisidCookie.value} ${origin}`)
-      .digest('hex');
+    // yt-dlp 2026 (`_get_sid_authorization_header`): one part per cookie family, and the
+    // user session id goes into the hash (marked by the `_u` suffix). Until 2.0.148 this
+    // sent a single `SAPISIDHASH <ts>_<sha1(ts sid origin)>`.
+    const timeNow = String(Math.round(Date.now() / 1000));
+    const value = name => (this._cookies.find(c => c.name === name) || {}).value;
+    const user = this._userSessionId || null;
+    const one = (scheme, sid) => {
+      if (!sid) return null;
+      const parts = user ? [user, timeNow, sid, origin] : [timeNow, sid, origin];
+      const hash = createHash('sha1').update(parts.join(' ')).digest('hex');
+      return `${scheme} ${timeNow}_${hash}${user ? '_u' : ''}`;
+    };
+    return [
+      one('SAPISIDHASH', value('SAPISID') || value('__Secure-3PAPISID')),
+      one('SAPISID1PHASH', value('__Secure-1PAPISID')),
+      one('SAPISID3PHASH', value('__Secure-3PAPISID')),
+    ].filter(Boolean).join(' ') || null;
+  }
 
-    return `SAPISIDHASH ${timeNow}_${hash}`;
+  /**
+   * Split the page's DATASYNC_ID ("delegated||user" for a secondary channel,
+   * "user||" for the primary one; yt-dlp `_parse_data_sync_id`) and prefer an
+   * explicit USER_SESSION_ID / DELEGATED_SESSION_ID from ytcfg.
+   */
+  _extractSessionIds(html) {
+    const cfg = key => (html.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`)) || [])[1] || null;
+    const sync = cfg('DATASYNC_ID') || (html.match(/datasyncId\s*:\s*"([^"]*)"/) || [])[1] || '';
+    const [first, second] = sync.split('||');
+    return {
+      user: cfg('USER_SESSION_ID') || (second ? second : first) || null,
+      delegated: cfg('DELEGATED_SESSION_ID') || (second ? first : null) || null,
+      sessionIndex: (html.match(/"SESSION_INDEX"\s*:\s*"?(\d+)"?/) || [])[1] || '0',
+    };
   }
 
   /**
@@ -362,8 +389,11 @@ export class YouTubeExtractor extends BaseExtractor {
     // Authenticated user context — yt-dlp sends onBehalfOfUser (datasyncId)
     // for ALL authenticated API calls.  Without this, YouTube ignores the
     // SAPISIDHASH header and treats the request as unauthenticated.
-    if (this._datasyncId) {
-      context.user = { onBehalfOfUser: this._datasyncId };
+    // Only a SECONDARY channel has a delegated session id. Until 2.0.148 the primary
+    // account's own id was sent here and as X-Goog-PageId, and YouTube answered 401
+    // UNAUTHENTICATED on every client (measured 2026-11-28).
+    if (this._isLoggedIn && this._delegatedSessionId) {
+      context.user = { onBehalfOfUser: this._delegatedSessionId };
     }
 
     // web_embedded needs thirdParty in the context
@@ -412,10 +442,11 @@ export class YouTubeExtractor extends BaseExtractor {
       const sapisidHash = this._generateSapisidHash('https://www.youtube.com');
       if (sapisidHash) {
         headers['Authorization'] = sapisidHash;
-        headers['X-Goog-AuthUser'] = '0';
+        headers['X-Goog-AuthUser'] = this._sessionIndex || '0';
         headers['X-Origin'] = 'https://www.youtube.com';
-        if (this._datasyncId) {
-          headers['X-Goog-PageId'] = this._datasyncId;
+        headers['X-Youtube-Bootstrap-Logged-In'] = 'true';
+        if (this._delegatedSessionId) {
+          headers['X-Goog-PageId'] = this._delegatedSessionId;
         }
       }
     }
@@ -1228,9 +1259,19 @@ export class YouTubeExtractor extends BaseExtractor {
 
     // Extract datasync ID and log SAPISIDHASH availability
     this._datasyncId = this._extractDatasyncId(html);
+    const ids = this._extractSessionIds(html);
+    this._userSessionId = ids.user;
+    this._delegatedSessionId = ids.delegated;
+    this._sessionIndex = ids.sessionIndex;
     if (this._datasyncId) {
-      console.log(`[${this.name}] Datasync ID: ${this._datasyncId}`);
+      console.log(`[${this.name}] Account session found${ids.delegated ? ' (secondary channel)' : ''}`);
     }
+    // YouTube signs a browser out by sending its login cookies back empty or "EXPIRED"
+    // with a date in the past. A cookie file can look complete and unexpired and still
+    // belong to a session Google has ended (typical after an export from a browser that
+    // stays in use, or after the cookies were used from a second program).
+    const setCookies = [].concat(response.headers['set-cookie'] || []);
+    this._sessionRevoked = !!this._cookieHeader && setCookies.some(c => /^(SID|__Secure-1PSID|LOGIN_INFO)=(EXPIRED)?;/.test(c));
     const sapisidTest = this._generateSapisidHash();
     if (sapisidTest) {
       console.log(`[${this.name}] SAPISIDHASH authentication available`);
@@ -1248,9 +1289,12 @@ export class YouTubeExtractor extends BaseExtractor {
     const hasSapisid = !!sapisidTest;
     const has3PSID = !!this._cookies.find(c => c.name === '__Secure-3PSID');
     const cookieAuthPossible = hasSapisid && has3PSID;
-    this._isLoggedIn = pageLoggedIn || cookieAuthPossible;
+    this._isLoggedIn = (pageLoggedIn || cookieAuthPossible) && !this._sessionRevoked;
     this._sessionExpired = false;
-    if (!pageLoggedIn && cookieAuthPossible) {
+    if (this._sessionRevoked) {
+      this._sessionExpired = true;
+      console.log(`[${this.name}] ⚠ YouTube has signed this cookie session out (it sent the login cookies back as expired). Export the YouTube cookies again; continuing without the login.`);
+    } else if (!pageLoggedIn && cookieAuthPossible) {
       console.log(`[${this.name}] ✓ Page says LOGGED_IN=false but auth cookies present — trusting SAPISIDHASH auth`);
     } else if (!this._isLoggedIn && this._cookieHeader) {
       this._sessionExpired = true;
@@ -1841,6 +1885,7 @@ export class YouTubeExtractor extends BaseExtractor {
       translationLanguages: translationLanguages || null,
       chapters: chapters && chapters.length > 0 ? chapters : null,
       sessionExpired: this._sessionExpired || false,
+      sessionRevoked: this._sessionRevoked || false,
       hasSapisidAuth: !!this._generateSapisidHash()
     };
   }

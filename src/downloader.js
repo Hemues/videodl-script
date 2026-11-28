@@ -10,6 +10,7 @@ import { ensureFFmpeg } from './ffmpeg-helper.js';
 import { buildCookieHeader, buildFfmpegCookieString } from './cookies.js';
 import { detectDrm, DrmProtectedError } from './drm-detect.js';
 import { withRateLimitRetry, startHlsRelay, FFMPEG_RATE_LIMIT_RE, hlsRelayEnabled } from './rate-limit.js';
+import { translatorConfig, translateVtt, languageName } from './subtitle-translate.js';
 
 const NAME_PATTERN = /\/([^/]+?)(?:\.([a-z0-9]{1,5}))?(?:\?|#|$)/i;
 
@@ -87,7 +88,7 @@ export function hlsPlaylistToDataUri(playlistText, baseUrl) {
  */
 function subtitleFailureText(e, url) {
   if (e?.response?.statusCode === 429 && /[?&]tlang=/.test(String(url || ''))) {
-    return 'YouTube refused the auto-translation (HTTP 429; YouTube cookies with a login may help)';
+    return 'YouTube refused the auto-translation (HTTP 429)';
   }
   return e?.message || String(e);
 }
@@ -461,21 +462,7 @@ export class VideoDownloader extends EventEmitter {
       // Phase 1b: Download subtitles if requested
       if (options.subtitles && options.subtitles.length > 0) {
         this.emit('merge-phase', { phase: 'subtitles', label: `Downloading ${options.subtitles.length} subtitle track(s)...` });
-        for (let i = 0; i < options.subtitles.length; i++) {
-          const sub = options.subtitles[i];
-          const subPath = finalPath + `.f_sub_${sub.lang}.vtt`;
-          try {
-            if (i > 0) await this._subtitlePacingDelay();
-            await this._downloadSubtitle(sub.url, subPath, { cookies: options.cookies });
-            const stats = fs.statSync(subPath);
-            subTmpPaths.push({ path: subPath, lang: sub.lang, name: sub.name });
-            console.log(`  Subtitle [${sub.lang}]: ${(stats.size / 1024).toFixed(1)} KB`);
-          } catch (e) {
-            console.log(`  ⚠ Subtitle [${sub.lang}] failed: ${e.message}`);
-            this.emit('subtitle-failed', { lang: sub.lang, message: subtitleFailureText(e, sub.url) });
-            try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
-          }
-        }
+        subTmpPaths.push(...await this._fetchSubtitles(options.subtitles, finalPath, options.cookies));
       }
 
       // Filter out failed audio tracks (0-byte)
@@ -1132,6 +1119,96 @@ export class VideoDownloader extends EventEmitter {
         }
         throw e;
       }
+    }
+  }
+
+  /**
+   * Download the requested subtitle tracks next to `basePath`
+   * (`<basePath>.f_sub_<lang>.vtt`). A translated track the site refuses is
+   * translated locally from a track that did arrive, when a local translator
+   * is configured (src/subtitle-translate.js). Every track that still cannot
+   * be had is reported with `subtitle-failed` (a fallback is never silent).
+   * @returns {Promise<Array<{path: string, lang: string, name: string}>>}
+   */
+  async _fetchSubtitles(subtitles, basePath, cookies) {
+    const done = [];
+    const failed = [];
+    for (let i = 0; i < subtitles.length; i++) {
+      const sub = subtitles[i];
+      const subPath = basePath + `.f_sub_${sub.lang}.vtt`;
+      try {
+        if (i > 0) await this._subtitlePacingDelay();
+        await this._downloadSubtitle(sub.url, subPath, { cookies });
+        const stats = fs.statSync(subPath);
+        done.push({ path: subPath, lang: sub.lang, name: sub.name });
+        console.log(`  Subtitle [${sub.lang}]: ${(stats.size / 1024).toFixed(1)} KB`);
+      } catch (e) {
+        console.log(`  ⚠ Subtitle [${sub.lang}] failed: ${e.message}`);
+        try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
+        failed.push({ sub, subPath, error: e });
+      }
+    }
+    for (const f of failed) {
+      const local = await this._translateSubtitleLocally(f, done, cookies);
+      if (local) done.push(local);
+      else this.emit('subtitle-failed', { lang: f.sub.lang, message: f.reason || subtitleFailureText(f.error, f.sub.url) });
+    }
+    return done;
+  }
+
+  /**
+   * The site refused a TRANSLATED track (`&tlang=`): translate a downloaded
+   * track with the local model instead. Returns the new track or null (then
+   * `f.reason` says why, when translation was tried).
+   */
+  async _translateSubtitleLocally(f, done, cookies) {
+    const url = String(f.sub.url || '');
+    if (!/[?&]tlang=/.test(url)) return null;
+    const config = translatorConfig();
+    if (!config) {
+      f.reason = subtitleFailureText(f.error, url) + '; no local translator is configured (VIDEODL_TRANSLATE_URL, VIDEODL_TRANSLATE_MODEL)';
+      return null;
+    }
+    let srcLang = null;
+    try { srcLang = new URL(url).searchParams.get('lang'); } catch { /* not a URL */ }
+    const natives = done.filter(d => !d.translatedLocally);
+    let source = natives.find(d => d.lang === srcLang) || natives.find(d => /^en(-|$)/i.test(d.lang)) || natives[0];
+    let tmpSource = null;
+    try {
+      if (!source) {
+        // The untranslated track was not among the requested ones: fetch it as the source.
+        const u = new URL(url);
+        u.searchParams.delete('tlang');
+        tmpSource = f.subPath + '.src.vtt';
+        await this._downloadSubtitle(u.toString(), tmpSource, { cookies });
+        source = { path: tmpSource, lang: srcLang || 'en' };
+      }
+      const target = f.sub.lang;
+      console.log(`  Subtitle [${target}]: translating locally from [${source.lang}] with ${config.model}...`);
+      this.emit('merge-phase', { phase: 'subtitles', label: `Translating subtitles to ${target} locally...` });
+      let lastNote = 0;
+      const out = await translateVtt(fs.readFileSync(source.path, 'utf-8'), {
+        from: source.lang, to: target, config,
+        onProgress: (n, total) => {
+          if (Date.now() - lastNote < 5000) return;
+          lastNote = Date.now();
+          this.emit('merge-phase', { phase: 'subtitles', label: `Translating subtitles to ${target} locally (${n}/${total} lines)...` });
+        },
+      });
+      fs.writeFileSync(f.subPath, out.vtt, 'utf-8');
+      console.log(`  Subtitle [${target}]: ${out.cues} lines translated locally` +
+        (out.untranslated ? `, ${out.untranslated} left in [${source.lang}]` : ''));
+      if (out.untranslated) {
+        this.emit('subtitle-note', { lang: target, message: `${out.untranslated} of ${out.cues} lines stayed in ${languageName(source.lang)} (local translation)` });
+      }
+      return { path: f.subPath, lang: target, name: `${languageName(target)} (machine translation)`, translatedLocally: true };
+    } catch (e) {
+      console.log(`  ⚠ Subtitle [${f.sub.lang}] local translation failed: ${e.message}`);
+      try { if (fs.existsSync(f.subPath)) fs.unlinkSync(f.subPath); } catch {}
+      f.reason = `${subtitleFailureText(f.error, url)}; the local translation failed too: ${e.message}`;
+      return null;
+    } finally {
+      if (tmpSource) { try { fs.unlinkSync(tmpSource); } catch {} }
     }
   }
 
@@ -1820,25 +1897,9 @@ export class VideoDownloader extends EventEmitter {
    * Used as a post-processing step after HLS download.
    */
   async _embedSubtitlesHLS(ffmpegPath, videoPath, subtitles, directory, opts = {}) {
-    const subTmpPaths = [];
-
     // Download each subtitle track
     console.log(`[HLS] Downloading ${subtitles.length} subtitle track(s)...`);
-    for (let i = 0; i < subtitles.length; i++) {
-      const sub = subtitles[i];
-      const subPath = videoPath + `.f_sub_${sub.lang}.vtt`;
-      try {
-        if (i > 0) await this._subtitlePacingDelay();
-        await this._downloadSubtitle(sub.url, subPath, { cookies: opts.cookies });
-        const stats = fs.statSync(subPath);
-        subTmpPaths.push({ path: subPath, lang: sub.lang, name: sub.name });
-        console.log(`  Subtitle [${sub.lang}]: ${(stats.size / 1024).toFixed(1)} KB`);
-      } catch (e) {
-        console.log(`  \u26A0 Subtitle [${sub.lang}] failed: ${e.message}`);
-        this.emit('subtitle-failed', { lang: sub.lang, message: subtitleFailureText(e, sub.url) });
-        try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
-      }
-    }
+    const subTmpPaths = await this._fetchSubtitles(subtitles, videoPath, opts.cookies);
 
     if (subTmpPaths.length === 0) return;
 

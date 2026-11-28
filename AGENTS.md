@@ -106,6 +106,13 @@ This is the standalone `videodl` Node.js CLI project. It implements native extra
 - **Vimeo (2.0.146):** the player page is behind Cloudflare Turnstile; `vimeo.js` tries a plain
   request and falls back to `fetchRenderedPage()` (`window.playerConfig`). Media URLs are not gated.
   yt-dlp is no fallback here (login or cached tokens only). `LESSONS-LEARNED.md #35`.
+- **Local subtitle translation + YouTube login (2.0.149):** `src/subtitle-translate.js` translates a downloaded track
+  with an Ollama model when the site refuses the translation (`VIDEODL_TRANSLATE_URL` + `VIDEODL_TRANSLATE_MODEL`, both
+  or nothing; native `/api/chat`, `think: false`). `_fetchSubtitles` in `src/downloader.js` is the ONE subtitle routine
+  (DASH and HLS). YouTube login: `X-Goog-PageId` / `onBehalfOfUser` only for a delegated session, three-part
+  Authorization with the user session id; a signed-out cookie session shows as `SID=;` / `EXPIRED` in Set-Cookie
+  (`sessionRevoked`). Never test a user's cookies with several tools in a row: it can end the session.
+  Unit tests: `node --test tests/unit/subtitle-translate.test.mjs`. `LESSONS-LEARNED.md #40`.
 - **YouTube subtitles (2.0.148):** native tracks download; every `&tlang=` translation gets 429 without a
   login session (all clients, the watch page, yt-dlp; measured 2026-11-28). The translation source is the
   English track (`pickTranslateSource`), `--sub-translate` adds to `--sub-lang`, and download-json prints a

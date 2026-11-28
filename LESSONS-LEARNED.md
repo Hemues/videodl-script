@@ -1031,3 +1031,48 @@ a refusal, not a pace limit: one request alone gets it.
 **Key lesson.** A 429 that a single request gets is not rate limiting: probe one request before
 building a retry schedule. And a subtitle the user asked for that does not arrive is a fallback that
 must be said, not a log line.
+
+## #40 — What YouTube needs for a translated subtitle, measured; and the local translation
+
+[OK] Verified 2026-11-28 (CLI 2.0.149; download-json on `CzHJK4Qsrow`, `--sub-lang en,hu`, local
+translator on: `en` and `hu (machine translation)` embedded, 816 of 816 lines).
+
+**Question.** The owner: "it worked earlier, I am logged in, the cookies are active. What does
+YouTube need?" History first: CHANGELOG 2.0.62 / 2.0.63 (2026-04-23) already say that anonymous
+`&tlang=` requests get 429 and that forwarded login cookies made them work. So a valid login was
+always the condition.
+
+**Measurements of 2026-11-28 (same video, same hour, from the .2).** Native tracks answered 200 in
+every row; the translated track:
+
+| Request | Result |
+|---|---|
+| Caption link of any InnerTube client (VISIONOS, IOS, WEB, ANDROID_VR), anonymous | 429 |
+| Caption link of the watch page, anonymous | 429 |
+| yt-dlp 2026.08.19 "Hungarian from English", anonymous | 429 |
+| YouTube's own player in headless Chromium, its own request with its PO token (`pot`, `potc`, `c=WEB` ...) | 429 |
+| The same with the owner's cookie file loaded into the browser | 429, and the page says `LOGGED_IN: false` |
+| Caption links plus the cookie header | 429 |
+
+The 429 body is Google's "Sorry..." page. A PO token alone is therefore not what is missing.
+
+**The login in the cookie file was dead.** The file had every login cookie (SID, HSID, SSID, SAPISID,
+`__Secure-1PSID`, `__Secure-3PSID`, LOGIN_INFO), none past its expiry date. YouTube answered it by
+sending SID, HSID, SSID, APISID, SAPISID, `__Secure-1PSID`, LOGIN_INFO back EMPTY with an expiry in
+2024, and SIDCC as `EXPIRED` (1990): that is a sign-out. At the first use, minutes after the upload,
+the page had still said `LOGGED_IN: true`. In between, the CLI sent its faulty login requests (401
+on eight clients, see the fix in 2.0.149) and yt-dlp and probes used the same cookies; Google ends a
+session whose cookies appear in a second client, so the tools themselves may have ended it.
+
+**Not measured.** A translation request with a VALID login session. It needs a fresh export (private
+window, sign in, export, close the window) used by the fixed CLI only.
+
+**Fix that does not depend on YouTube.** `src/subtitle-translate.js`: translate the downloaded track
+with a local model. 4 minutes per 44-minute episode on the 3090, no line lost after the re-ask steps.
+
+**Key lessons.** (1) "Not expired" is not "valid": ask the server (the page's LOGGED_IN flag and the
+Set-Cookie lines) before believing a cookie file. (2) Before testing someone's login with three tools,
+fix the tool that sends malformed login requests: the test can end the session. (3) When the real
+client in a real browser gets the same refusal, stop changing the request and build the path that
+does not need the endpoint. (4) An agent's attempt to repeat the request through another host's
+address was refused by the permission system; do not route around an address-level refusal.

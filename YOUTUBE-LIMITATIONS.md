@@ -57,6 +57,12 @@ on every client (measured 2026-11-28; yt-dlp gets the same). Native subtitle tra
 missing language as a warning. Whether cookies with a YouTube login make translations work again is
 not verified yet (`LESSONS-LEARNED.md #39`).
 
+Since 2.0.149 the CLI does not depend on it: with `VIDEODL_TRANSLATE_URL` and
+`VIDEODL_TRANSLATE_MODEL` set, a refused translation is made locally from the English track
+(`src/subtitle-translate.js`). The measurements of what YouTube accepts, including its own player
+with a PO token (also 429), are in `LESSONS-LEARNED.md #40`. A cookie session that YouTube has
+signed out is detected (login cookies sent back as expired) and reported.
+
 ### 4. Subtitle rate-limiting
 YouTube's `&tlang=` auto-translate endpoint is aggressively rate-limited (HTTP
 429); the extractor retries with backoff.

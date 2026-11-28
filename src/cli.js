@@ -172,6 +172,9 @@ function reportSubtitleGaps(downloader, picks, videoInfo, options, emit) {
   downloader.on('subtitle-failed', ({ lang, message }) => {
     emit({ status: 'warning', msg: `Subtitle ${lang} not downloaded: ${message}` });
   });
+  downloader.on('subtitle-note', ({ lang, message }) => {
+    emit({ status: 'warning', msg: `Subtitle ${lang}: ${message}` });
+  });
 }
 
 /**
@@ -1706,7 +1709,9 @@ program
         if (!videoInfo.formats) throw new Error('No formats');
 
         // Warn if session expired — Premium formats unavailable
-        if (videoInfo.sessionExpired && cookies) {
+        if (videoInfo.sessionRevoked && cookies) {
+          jsonLine({ status: 'warning', msg: 'YouTube has signed out the login in the cookie file (it sent the login cookies back as expired). Export the YouTube cookies again; this download runs without the login.' });
+        } else if (videoInfo.sessionExpired && cookies) {
           const hasPremium = videoInfo.formats.some(f => f.isPremium);
           if (!hasPremium) {
             // When SAPISIDHASH auth data exists (SAPISID/__Secure-3PAPISID cookies

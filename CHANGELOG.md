@@ -2,6 +2,33 @@
 
 All notable changes to videodl-cli will be documented in this file.
 
+## [2.0.149] - 2026-11-28
+
+### Added
+- **Local subtitle translation.** When a site refuses a translated subtitle track (YouTube `&tlang=`,
+  HTTP 429), the CLI translates a track that did download (the source of the refused translation,
+  else English, else the first one) with a local Ollama model and embeds it under the wanted language,
+  named "<Language> (machine translation)". Cue timings are never changed. Switched on by two
+  environment variables, both required: `VIDEODL_TRANSLATE_URL` (Ollama base URL) and
+  `VIDEODL_TRANSLATE_MODEL`. Lines the model skips are asked again (batches of 40, then 10, then 1);
+  more than 20 % untranslated lines fails the track; a partial result and every failure are reported
+  as download-json warnings. Measured on the reported video: 816 lines English to Hungarian in about
+  4 minutes on an RTX 3090 with a 27B model, 0 lines left untranslated. `src/subtitle-translate.js`,
+  `tests/unit/subtitle-translate.test.mjs` (`node --test`). `LESSONS-LEARNED.md #40`.
+- `fetchRenderedPage(url, { cookies })` sets cookies in the headless browser before the page loads.
+
+### Fixed
+- **YouTube login mode answered 401 on every client.** The CLI sent the primary account's own id as
+  `X-Goog-PageId` and as `context.user.onBehalfOfUser`; both belong to a secondary channel (delegated
+  session) only. Now per yt-dlp 2026: the Authorization header has one part per cookie family
+  (`SAPISIDHASH`, `SAPISID1PHASH`, `SAPISID3PHASH`) with the user session id in the hash (`_u`),
+  `X-Goog-AuthUser` is the page's session index, and the delegated id is sent only when there is one.
+- **A cookie session that YouTube has signed out is detected and said.** YouTube answers such cookies
+  by sending `SID` / `LOGIN_INFO` back empty or `EXPIRED` with a date in the past. The CLI then sends
+  no login headers, and download-json prints a warning ("Export the YouTube cookies again"). Before,
+  the CLI tried the dead login on eight clients (eight 401s) and fell back with a log line only.
+- The subtitle failure text no longer suggests that cookies fix a refused translation.
+
 ## [2.0.148] - 2026-11-28
 
 ### Fixed
