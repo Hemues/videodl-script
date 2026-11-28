@@ -1007,3 +1007,27 @@ error.
 
 **Key lesson.** A fallback is never silent (fleet rule): an empty `catch` turned a broken feature into
 a quietly smaller result for months of use.
+
+## #39 — YouTube refuses every auto-translation without a login; the source was the wrong track
+
+[OK] Verified 2026-11-28 (CLI 2.0.148; download-json on `CzHJK4Qsrow` with `--sub-lang en,hu`:
+English embedded, Hungarian reported as a warning).
+
+**Symptom.** A 30-video playlist (Chinese videos with English and Chinese tracks) downloaded with no
+Hungarian and no English subtitles. Each video logged six 429 retries (about 106 s) and
+`Subtitle [hu] failed`, and the job still ended as finished.
+
+**Cause.** Three faults in a row. (1) The translation source was the first translatable track in list
+order (Chinese here), not English. (2) `--sub-translate` returned the translated track only and
+dropped the requested native language, so asking for English plus a Hungarian translation gave
+neither. (3) YouTube now answers every `&tlang=` request with 429 unless a login session is sent:
+measured on VISIONOS, IOS, WEB, ANDROID_VR and the watch page's own caption URLs (native tracks 200,
+translations 429), and yt-dlp 2026.08.19 gets the same 429 for "Hungarian from English". The 429 is
+a refusal, not a pace limit: one request alone gets it.
+
+**Fix.** English is the translation source; `--sub-translate` adds to the `--sub-lang` list; a
+`&tlang=` URL gets two retries; download-json reports every missing or failed subtitle as a warning.
+
+**Key lesson.** A 429 that a single request gets is not rate limiting: probe one request before
+building a retry schedule. And a subtitle the user asked for that does not arrive is a fallback that
+must be said, not a log line.

@@ -2,6 +2,30 @@
 
 All notable changes to videodl-cli will be documented in this file.
 
+## [2.0.148] - 2026-11-28
+
+### Fixed
+- **Auto-translated subtitles come from the English track.** The translation source was the first
+  translatable track in list order, so a Chinese video with an English track was translated to
+  Hungarian from Chinese. `pickTranslateSource()` prefers a manual English track, then an
+  auto-generated English one, then any manual track.
+- **`--sub-translate` no longer drops the `--sub-lang` list.** Together with `--sub-lang` it adds one
+  more language to that list (native track first, translation only when no native track exists);
+  alone it still yields the single translated track.
+- **A subtitle that is not downloaded is reported.** download-json now prints a `warning` event for
+  every requested language that has no track and no possible translation, and for every track whose
+  download failed (the downloader emits `subtitle-failed`). Before, both were silent for a caller.
+- **A refused YouTube translation costs 6 s, not ~106 s.** Since 2026-11 YouTube answers every
+  `&tlang=` request without a login session with HTTP 429 (measured 2026-11-28 on every InnerTube
+  client, on the watch page's own caption URLs and with yt-dlp 2026.08.19; the native tracks answer
+  200). A `&tlang=` URL gets two retries instead of six, and the warning names the refusal.
+  `LESSONS-LEARNED.md #39`.
+
+### Known limitation
+- Hungarian subtitles for a video without a Hungarian track depend on YouTube's translation, which
+  is refused without a login session. Whether YouTube cookies with a login make it work is NOT
+  verified (the test with the owner's saved cookies was not run).
+
 ## [2.0.147] - 2026-11-28
 
 ### Fixed (CLI 2.0.147, 2026-11-28)

@@ -79,6 +79,19 @@ export function hlsPlaylistToDataUri(playlistText, baseUrl) {
   return `data:application/vnd.apple.mpegurl;base64,${body}`;
 }
 
+/**
+ * The text a caller sees for a subtitle track that could not be downloaded.
+ * A translated YouTube track (&tlang=) answered with 429 is a refusal, not a
+ * pace limit: since 2026-11 YouTube refuses every translation request that has
+ * no login session (measured on every client, the watch page and yt-dlp).
+ */
+function subtitleFailureText(e, url) {
+  if (e?.response?.statusCode === 429 && /[?&]tlang=/.test(String(url || ''))) {
+    return 'YouTube refused the auto-translation (HTTP 429; YouTube cookies with a login may help)';
+  }
+  return e?.message || String(e);
+}
+
 export class VideoDownloader extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -459,6 +472,7 @@ export class VideoDownloader extends EventEmitter {
             console.log(`  Subtitle [${sub.lang}]: ${(stats.size / 1024).toFixed(1)} KB`);
           } catch (e) {
             console.log(`  ⚠ Subtitle [${sub.lang}] failed: ${e.message}`);
+            this.emit('subtitle-failed', { lang: sub.lang, message: subtitleFailureText(e, sub.url) });
             try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
           }
         }
@@ -1081,7 +1095,10 @@ export class VideoDownloader extends EventEmitter {
     // auto-translate variants, which all hit the same backend). Use a
     // more generous retry schedule with exponential backoff + jitter
     // and honour any Retry-After header the server sends.
-    const maxRetries = 6;
+    // A translated track (&tlang=) that YouTube answers with 429 is refused for good
+    // without a login session (measured 2026-11-28: every client, the watch page and
+    // yt-dlp alike), so it gets two retries instead of six (6 s instead of ~106 s).
+    const maxRetries = /[?&]tlang=/.test(url) ? 2 : 6;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         const response = await got(url, { headers, timeout: { request: 30000 }, responseType: url.endsWith('.gz') ? 'buffer' : 'text' });
@@ -1818,6 +1835,7 @@ export class VideoDownloader extends EventEmitter {
         console.log(`  Subtitle [${sub.lang}]: ${(stats.size / 1024).toFixed(1)} KB`);
       } catch (e) {
         console.log(`  \u26A0 Subtitle [${sub.lang}] failed: ${e.message}`);
+        this.emit('subtitle-failed', { lang: sub.lang, message: subtitleFailureText(e, sub.url) });
         try { if (fs.existsSync(subPath)) fs.unlinkSync(subPath); } catch {}
       }
     }

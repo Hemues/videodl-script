@@ -106,6 +106,10 @@ This is the standalone `videodl` Node.js CLI project. It implements native extra
 - **Vimeo (2.0.146):** the player page is behind Cloudflare Turnstile; `vimeo.js` tries a plain
   request and falls back to `fetchRenderedPage()` (`window.playerConfig`). Media URLs are not gated.
   yt-dlp is no fallback here (login or cached tokens only). `LESSONS-LEARNED.md #35`.
+- **YouTube subtitles (2.0.148):** native tracks download; every `&tlang=` translation gets 429 without a
+  login session (all clients, the watch page, yt-dlp; measured 2026-11-28). The translation source is the
+  English track (`pickTranslateSource`), `--sub-translate` adds to `--sub-lang`, and download-json prints a
+  `warning` for every missing or failed subtitle (`subtitle-failed` event). `LESSONS-LEARNED.md #39`.
 - **YouTube clients (2.0.147):** VISIONOS is the primary client; ANDROID_VR 1.65.10 needs a gvs PO token
   since 2026-08 and its URLs serve only the first ~2 MB, so a 1 KB probe passed while every download got 403.
   `_probeFormatUrl` reads 64 KB mid-stream too, and the `youtube-extract` smoke case DOWNLOADS (3 MB floor).

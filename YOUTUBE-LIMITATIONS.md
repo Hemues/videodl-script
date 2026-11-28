@@ -50,6 +50,13 @@ Media URLs embed the requesting IP (`ip=…`) and an `expire=…` timestamp. Req
 must egress from the same IP that extracted the page; URLs are single-use and
 short-lived. `videodl-cli` handles this by downloading immediately after extract.
 
+### 4a. Auto-translated subtitles need a login (since 2026-11)
+YouTube answers every auto-translation request (`&tlang=`) without a login session with HTTP 429,
+on every client (measured 2026-11-28; yt-dlp gets the same). Native subtitle tracks still download.
+`videodl-cli` translates from the English track when there is one, tries twice, and reports the
+missing language as a warning. Whether cookies with a YouTube login make translations work again is
+not verified yet (`LESSONS-LEARNED.md #39`).
+
 ### 4. Subtitle rate-limiting
 YouTube's `&tlang=` auto-translate endpoint is aggressively rate-limited (HTTP
 429); the extractor retries with backoff.
